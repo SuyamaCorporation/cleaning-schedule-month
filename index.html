@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>掃除スケジュール 月カレンダー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", sans-serif; }
+  :focus-visible { outline: 2px solid #fbbf24; outline-offset: 2px; }
+  .day-cell { min-height: 70px; }
+  .room-chip { font-size: 10px; line-height: 1.1; }
+</style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+<header class="bg-slate-800 border-b border-slate-700 sticky top-0 z-10">
+  <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+    <h1 class="text-lg md:text-xl font-bold">掃除スケジュール 月カレンダー</h1>
+    <span class="text-xs text-slate-400">app690</span>
+  </div>
+</header>
+
+<main class="max-w-6xl mx-auto px-4 py-4 space-y-6">
+
+  <!-- 月切替 + サマリ -->
+  <section class="bg-slate-800 rounded-lg border border-slate-700 p-4">
+    <div class="flex flex-wrap items-center gap-3 justify-between">
+      <div class="flex items-center gap-2">
+        <button id="btn-prev" class="bg-slate-700 hover:bg-slate-600 text-sm font-semibold rounded px-3 py-1.5" aria-label="前月">←</button>
+        <h2 id="month-label" class="font-bold text-lg text-amber-300">—</h2>
+        <button id="btn-next" class="bg-slate-700 hover:bg-slate-600 text-sm font-semibold rounded px-3 py-1.5" aria-label="次月">→</button>
+        <button id="btn-this" class="bg-amber-700 hover:bg-amber-600 text-sm font-semibold rounded px-3 py-1.5">今月</button>
+      </div>
+      <div class="flex items-center gap-3 text-sm">
+        <span>達成率 <span id="rate" class="font-bold text-amber-300">0%</span></span>
+        <span class="text-slate-400" id="rate-detail">(0/0)</span>
+        <button id="btn-md" class="bg-slate-700 hover:bg-slate-600 text-xs font-semibold rounded px-3 py-1.5">Markdown 出力</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 部屋設定 -->
+  <section class="bg-slate-800 rounded-lg border border-slate-700 p-4">
+    <h2 class="font-semibold mb-3 text-amber-300">部屋プリセット (頻度)</h2>
+    <div id="rooms" class="grid grid-cols-2 md:grid-cols-5 gap-2"></div>
+    <p class="text-xs text-slate-500 mt-2">頻度を切り替えるとその月のスケジュールが再生成されます（既存の完了状態は保持）。</p>
+  </section>
+
+  <!-- カレンダー -->
+  <section class="bg-slate-800 rounded-lg border border-slate-700 p-4">
+    <h2 class="font-semibold mb-3 text-amber-300">カレンダー</h2>
+    <div class="grid grid-cols-7 gap-1 text-xs text-slate-400 mb-1">
+      <div class="text-center">日</div><div class="text-center">月</div><div class="text-center">火</div><div class="text-center">水</div><div class="text-center">木</div><div class="text-center">金</div><div class="text-center">土</div>
+    </div>
+    <div id="cal" class="grid grid-cols-7 gap-1"></div>
+  </section>
+
+</main>
+
+<script>
+(function(){
+  'use strict';
+  const ROOMS = [
+    { id: 'entrance', name: '玄関', freq: 'week' },
+    { id: 'living', name: 'リビング', freq: 'day' },
+    { id: 'bedroom', name: '寝室', freq: 'week' },
+    { id: 'kitchen', name: 'キッチン', freq: 'day' },
+    { id: 'bath', name: '浴室', freq: 'week' },
+    { id: 'toilet', name: 'トイレ', freq: 'day' },
+    { id: 'washroom', name: '洗面', freq: 'week' },
+    { id: 'hallway', name: '廊下', freq: 'week' },
+    { id: 'balcony', name: 'ベランダ', freq: 'month' },
+    { id: 'storage', name: '物置', freq: 'month' }
+  ];
+  const KEY_FREQ = 'app690-cleaning-schedule-month:freq';
+  const KEY_DONE = 'app690-cleaning-schedule-month:done';
+
+  const $ = id => document.getElementById(id);
+
+  function loadFreq(){
+    try {
+      const o = JSON.parse(localStorage.getItem(KEY_FREQ) || '{}');
+      ROOMS.forEach(r => { if (o[r.id]) r.freq = o[r.id]; });
+    } catch(e){}
+  }
+  function saveFreq(){
+    const o = {};
+    ROOMS.forEach(r => o[r.id] = r.freq);
+    localStorage.setItem(KEY_FREQ, JSON.stringify(o));
+  }
+  function loadDone(){
+    try { return JSON.parse(localStorage.getItem(KEY_DONE) || '{}'); }
+    catch(e){ return {}; }
+  }
+  function saveDone(o){ localStorage.setItem(KEY_DONE, JSON.stringify(o)); }
+
+  let cur = new Date();
+  cur.setDate(1);
+
+  function pad(n){ return String(n).padStart(2,'0'); }
+  function monthKey(d){ return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; }
+  function isoDate(y,m,d){ return `${y}-${pad(m+1)}-${pad(d)}`; }
+
+  function scheduleForRoom(room, year, month){
+    // 月の日数
+    const days = new Date(year, month+1, 0).getDate();
+    const out = [];
+    if (room.freq === 'day'){
+      for (let i=1; i<=days; i++) out.push(i);
+    } else if (room.freq === 'week'){
+      // 月の毎週土曜 (6) を基本に
+      for (let i=1; i<=days; i++){
+        const w = new Date(year, month, i).getDay();
+        if (w === 6) out.push(i);
+      }
+    } else if (room.freq === 'month'){
+      out.push(1);
+    }
+    return out;
+  }
+
+  function renderRooms(){
+    const wrap = $('rooms');
+    wrap.innerHTML = '';
+    ROOMS.forEach(r => {
+      const div = document.createElement('div');
+      div.className = 'bg-slate-900 border border-slate-700 rounded p-2';
+      const label = document.createElement('label');
+      label.className = 'text-xs text-slate-300 block mb-1';
+      label.textContent = r.name;
+      label.setAttribute('for', 'freq-' + r.id);
+      const sel = document.createElement('select');
+      sel.id = 'freq-' + r.id;
+      sel.className = 'w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs';
+      [['day','毎日'],['week','週1 (土)'],['month','月1']].forEach(([v,t]) => {
+        const opt = document.createElement('option');
+        opt.value = v; opt.textContent = t;
+        if (r.freq === v) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      sel.addEventListener('change', () => {
+        r.freq = sel.value;
+        saveFreq();
+        renderCal();
+      });
+      div.appendChild(label);
+      div.appendChild(sel);
+      wrap.appendChild(div);
+    });
+  }
+
+  function renderCal(){
+    const y = cur.getFullYear(), m = cur.getMonth();
+    $('month-label').textContent = `${y}年 ${m+1}月`;
+    const cal = $('cal');
+    cal.innerHTML = '';
+    const days = new Date(y, m+1, 0).getDate();
+    const firstW = new Date(y, m, 1).getDay();
+    const done = loadDone();
+    const mKey = monthKey(cur);
+    const dn = done[mKey] || {};
+    // 月内タスク一覧
+    const monthTasks = {}; // dateNum -> [roomIds]
+    let totalTasks = 0, doneTasks = 0;
+    ROOMS.forEach(r => {
+      const dates = scheduleForRoom(r, y, m);
+      dates.forEach(d => {
+        if (!monthTasks[d]) monthTasks[d] = [];
+        monthTasks[d].push(r);
+        totalTasks++;
+        const key = `${d}-${r.id}`;
+        if (dn[key]) doneTasks++;
+      });
+    });
+
+    const rate = totalTasks ? Math.round(100 * doneTasks / totalTasks) : 0;
+    $('rate').textContent = rate + '%';
+    $('rate-detail').textContent = `(${doneTasks}/${totalTasks})`;
+
+    // 空セル
+    for (let i=0; i<firstW; i++){
+      const empty = document.createElement('div');
+      empty.className = 'day-cell bg-slate-900/40 border border-slate-800 rounded';
+      cal.appendChild(empty);
+    }
+    const today = new Date();
+    const isCurMonth = today.getFullYear() === y && today.getMonth() === m;
+    for (let d=1; d<=days; d++){
+      const cell = document.createElement('div');
+      const isToday = isCurMonth && today.getDate() === d;
+      cell.className = `day-cell border rounded p-1 ${isToday ? 'border-amber-400 bg-slate-700/40' : 'border-slate-700 bg-slate-900'}`;
+      const head = document.createElement('div');
+      head.className = 'text-xs font-bold ' + (isToday ? 'text-amber-300' : 'text-slate-300');
+      head.textContent = d;
+      cell.appendChild(head);
+      const tasks = monthTasks[d] || [];
+      tasks.forEach(r => {
+        const key = `${d}-${r.id}`;
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'room-chip block w-full text-left mt-1 rounded px-1 py-0.5 border ' +
+          (dn[key] ? 'bg-emerald-700 border-emerald-500 text-white line-through' : 'bg-slate-800 border-slate-600 text-slate-200');
+        chip.textContent = r.name;
+        chip.setAttribute('aria-label', `${d}日 ${r.name} ${dn[key] ? '完了' : '未完了'}`);
+        chip.setAttribute('aria-pressed', dn[key] ? 'true' : 'false');
+        chip.addEventListener('click', () => {
+          const d2 = loadDone();
+          if (!d2[mKey]) d2[mKey] = {};
+          if (d2[mKey][key]) delete d2[mKey][key];
+          else d2[mKey][key] = true;
+          saveDone(d2);
+          renderCal();
+        });
+        cell.appendChild(chip);
+      });
+      cal.appendChild(cell);
+    }
+  }
+
+  $('btn-prev').addEventListener('click', () => {
+    cur.setMonth(cur.getMonth() - 1);
+    renderCal();
+  });
+  $('btn-next').addEventListener('click', () => {
+    cur.setMonth(cur.getMonth() + 1);
+    renderCal();
+  });
+  $('btn-this').addEventListener('click', () => {
+    const t = new Date();
+    cur = new Date(t.getFullYear(), t.getMonth(), 1);
+    renderCal();
+  });
+
+  $('btn-md').addEventListener('click', () => {
+    const y = cur.getFullYear(), m = cur.getMonth();
+    const days = new Date(y, m+1, 0).getDate();
+    const done = loadDone();
+    const mKey = monthKey(cur);
+    const dn = done[mKey] || {};
+    let md = `# 掃除スケジュール ${y}年${m+1}月\n\n`;
+    md += `| 日 | 部屋 | 状態 |\n|---|---|---|\n`;
+    for (let d=1; d<=days; d++){
+      ROOMS.forEach(r => {
+        const dates = scheduleForRoom(r, y, m);
+        if (dates.includes(d)){
+          const key = `${d}-${r.id}`;
+          md += `| ${y}-${pad(m+1)}-${pad(d)} | ${r.name} | ${dn[key]?'[x] 完了':'[ ] 未完了'} |\n`;
+        }
+      });
+    }
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `cleaning-${y}${pad(m+1)}.md`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  // init
+  loadFreq();
+  renderRooms();
+  renderCal();
+})();
+</script>
+</body>
+</html>
